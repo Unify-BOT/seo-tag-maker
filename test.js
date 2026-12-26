@@ -1,0 +1,16 @@
+"use strict";
+const {test}=require("node:test"),assert=require("node:assert/strict");
+const {generate,safeURL,jsonScript,escapeHTML}=require("./app.js");
+const base={title:"架空のページ",description:"説明",canonical:"https://example.com/a",imageUrl:"https://example.com/og.png",imageAlt:"写真",structured:true};
+test("正常時の検索用・SNS用・構造化データ",()=>{const r=generate(base);assert.equal(r.valid,true);assert.match(r.groups.search,/<title>架空のページ<\/title>/);assert.match(r.groups.social,/og:image/);assert.match(r.groups.social,/twitter:card/);assert.match(r.groups.structured,/"@type": "WebPage"/);assert.ok(r.groups.all.includes(r.groups.structured));});
+test("HTML注入対策",()=>{const r=generate({...base,title:'</title><script>alert(1)</script>',siteName:'" onload="x'});assert.ok(!r.groups.search.includes("<script>"));assert.ok(r.groups.search.includes("&lt;script&gt;"));assert.ok(r.groups.social.includes("&quot; onload=&quot;x"));});
+test("構造化データのスクリプト終了タグ対策",()=>{const r=generate({...base,title:"</script><script>alert(1)</script>"});assert.equal((r.groups.structured.match(/<\/script>/gi)||[]).length,1);assert.ok(r.groups.structured.includes("\\u003c/script"));const body=r.groups.structured.split("\n").slice(1,-1).join("\n");assert.equal(JSON.parse(body).name,"</script><script>alert(1)</script>");});
+test("URLの危険な形式・認証情報・断片を拒否",()=>{for(const url of ["javascript:alert(1)","data:text/html,x","//example.com","https://user:password@example.com/","https://example.com/#x","https://example.com/ a","https:\\example.com"])assert.equal(safeURL(url),null,url);});
+test("画像URLにHTTPSを要求",()=>{assert.equal(safeURL("http://example.com/p.png",true),null);assert.equal(generate({...base,imageUrl:"http://example.com/a.png"}).valid,false);});
+test("明示的なnoindex警告",()=>{const r=generate({...base,index:"noindex",follow:"nofollow"});assert.ok(r.groups.search.includes('content="noindex,nofollow"'));assert.ok(r.warnings.some(w=>w.message.includes("掲載しない")));});
+test("入力不足で出力操作不可",()=>{const r=generate({structured:true});assert.equal(r.valid,false);assert.equal(r.groups.structured,"");assert.ok(r.warnings.some(w=>w.level==="error"));});
+test("SNS用情報の上書きと空欄の継承",()=>{const r=generate({...base,socialTitle:"別の見出し",cardType:"summary"});assert.ok(r.groups.social.includes('content="別の見出し"'));assert.ok(r.groups.social.includes('content="説明"'));assert.ok(r.groups.social.includes('content="summary"'));});
+test("画像のない場合に偽のURLを生成しない",()=>{const r=generate({...base,imageUrl:""});assert.ok(!r.groups.social.includes("og:image"));assert.ok(r.warnings.some(w=>w.message.includes("画像のURL")));});
+test("構造化データ無効時は生成しない",()=>assert.equal(generate({...base,structured:false}).groups.structured,""));
+test("URLのクエリ内属性文字をエスケープ",()=>assert.ok(generate({...base,canonical:"https://example.com/?a=1&b=2"}).groups.search.includes("a=1&amp;b=2")));
+test("日本語とHTMLエンティティの安全な出力",()=>{assert.equal(escapeHTML('日本語&"'),"日本語&amp;&quot;");assert.equal(JSON.parse(jsonScript({x:"<>&"})).x,"<>&");});
